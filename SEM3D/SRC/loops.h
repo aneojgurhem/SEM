@@ -32,9 +32,9 @@
 #define END_SUBELEM_LOOP()  enddo
 #else
 #define LOOP_VECTORIZE
-#define BEGIN_SUBELEM_LOOP(e,ee,e0)  ee=0;e=e0;
-#define BEGIN_SUBELEM_LOOP1(ee)  ee=0;
-#define END_SUBELEM_LOOP()  ;
+#define BEGIN_SUBELEM_LOOP(e,ee,e0)   do ee=0,0 ; e=e0
+#define BEGIN_SUBELEM_LOOP1(ee)       do ee=0,0
+#define END_SUBELEM_LOOP()            enddo
 #endif
 
 #endif /* LOOPS_H */

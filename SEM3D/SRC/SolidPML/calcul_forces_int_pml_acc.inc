@@ -206,7 +206,7 @@ subroutine PROC_MAIN(ngllvar,nblocks,nglltot,dt,gllw,hprime,Idom, &
             end do
         end do
     end do
-    !$acc end parallel
+    !$acc end parallel loop
 
     !$acc parallel loop collapse(5) async(1) &
     !$acc& present(ForcesPML,Stress1,Stress2,Stress3) &
