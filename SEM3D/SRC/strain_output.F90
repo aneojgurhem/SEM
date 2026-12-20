@@ -321,7 +321,8 @@ contains
         type(domain), intent(inout) :: Tdomain
         real(fpp), dimension(0:,0:), intent(in) :: U
         real(kind=8), dimension(0:,0:), intent(inout) :: out
-        call strain_sol(Tdomain%sdom, size(elems), U, out)
+        call strain_sol(Tdomain%sdom%ngll, size(elems), Tdomain%sdom%m_Idom, Tdomain%sdom%m_InvGrad, &
+            Tdomain%sdom%hprime, U, out)
     end subroutine strain_of
 
     !> Deformation etiree eps~ = C^-1 : sigma aux points PML (out(:,npts_s:npts-1)), sigma etant la
@@ -330,20 +331,23 @@ contains
         type(domain), intent(inout) :: Tdomain
         real(kind=8), dimension(0:,0:), intent(inout) :: out
 #ifndef CPML
-        call strain_spml(Tdomain%spmldom, size(pelems), npts_s, out)
+        call strain_spml(Tdomain%spmldom%ngll, size(pelems), npts_s, Tdomain%spmldom%m_Stress1, &
+            Tdomain%spmldom%m_Stress2, Tdomain%spmldom%m_Stress3, Tdomain%spmldom%m_Lambda, Tdomain%spmldom%m_Mu, out)
 #endif
     end subroutine strain_pml_of
 
 #ifndef CPML
-    subroutine strain_spml(dom, npel, off, out)
-        type(domain_solidpml), intent(in) :: dom
-        integer, intent(in) :: npel, off
+    !! The arrays of the domain are arguments, not the domain: in a compute region, a component of the derived type
+    !! needs the derived type itself on the GPU, and the Cray compiler looked it up at a copy on the stack.
+    subroutine strain_spml(ngll, npel, off, m_Stress1, m_Stress2, m_Stress3, m_Lambda, m_Mu, out)
+        integer, intent(in) :: ngll, npel, off
+        real(fpp), dimension(0:,0:,0:,0:,0:,0:), intent(in) :: m_Stress1, m_Stress2, m_Stress3
+        real(fpp), dimension(0:,0:,0:,0:,0:), intent(in) :: m_Lambda, m_Mu
         real(kind=8), dimension(0:,0:), intent(inout) :: out
-        integer :: n, i, j, k, ngll, bnum, ee, ip, c
+        integer :: n, i, j, k, bnum, ee, ip, c
         real(kind=8) :: sig(0:5), lambda, mu, tr
-        ngll = dom%ngll
         !$acc parallel loop collapse(4) async(1) firstprivate(ngll, off) private(bnum, ee, ip, c, sig, lambda, mu, tr) &
-        !$acc& present(dom, dom%m_Stress1, dom%m_Stress2, dom%m_Stress3, dom%m_Lambda, dom%m_Mu, pelb, pele, out)
+        !$acc& present(m_Stress1, m_Stress2, m_Stress3, m_Lambda, m_Mu, pelb, pele, out)
         do n = 0, npel-1
             do k = 0, ngll-1
                 do j = 0, ngll-1
@@ -352,11 +356,11 @@ contains
                         ee = pele(n)
                         ip = off + ((n*ngll + k)*ngll + j)*ngll + i
                         do c = 0, 5
-                            sig(c) = dom%m_Stress1(ee,c,i,j,k,bnum) + dom%m_Stress2(ee,c,i,j,k,bnum) &
-                                + dom%m_Stress3(ee,c,i,j,k,bnum)
+                            sig(c) = m_Stress1(ee,c,i,j,k,bnum) + m_Stress2(ee,c,i,j,k,bnum) &
+                                + m_Stress3(ee,c,i,j,k,bnum)
                         end do
-                        lambda = dom%Lambda_(i,j,k,bnum,ee)
-                        mu = dom%Mu_(i,j,k,bnum,ee)
+                        lambda = Lambda_(i,j,k,bnum,ee)
+                        mu = Mu_(i,j,k,bnum,ee)
                         tr = (sig(0) + sig(1) + sig(2)) / (3d0*lambda + 2d0*mu)
                         do c = 0, 2
                             out(c,ip) = (sig(c) - lambda*tr) / (2d0*mu)
@@ -402,19 +406,21 @@ contains
 
     !> Deformations aux points des nel elements solides ecrits (elb, ele) du champ U, dans
     !! out(:,0:nel*ngll**3-1), meme ordre et memes operations que physical_part_deriv_ijk.
-    subroutine strain_sol(dom, nel, U, out)
-        type(domain_solid), intent(in) :: dom
-        integer, intent(in) :: nel
+    !! (The arrays of the domain are arguments, as in strain_spml.)
+    subroutine strain_sol(ngll, nel, m_Idom, m_InvGrad, hprime, U, out)
+        integer, intent(in) :: ngll, nel
+        integer, dimension(0:,0:,0:,0:,0:), intent(in) :: m_Idom
+        real(fpp), dimension(0:,0:,0:,0:,0:,0:,0:), intent(in) :: m_InvGrad
+        real(fpp), dimension(0:,0:), intent(in) :: hprime
         real(fpp), dimension(0:,0:), intent(in) :: U
         real(kind=8), dimension(0:,0:), intent(inout) :: out
         !
-        integer :: n, i, j, k, l, c, ngll, bnum, ee, ip
+        integer :: n, i, j, k, l, c, bnum, ee, ip
         real(fpp) :: dxi, deta, dzeta, g(0:2,0:2)
 
-        ngll = dom%ngll
         !$acc parallel loop collapse(4) async(1) firstprivate(ngll) &
         !$acc& private(bnum, ee, ip, l, c, dxi, deta, dzeta, g) &
-        !$acc& present(dom, dom%m_Idom, dom%m_InvGrad, dom%hprime, elb, ele, U, out)
+        !$acc& present(m_Idom, m_InvGrad, hprime, elb, ele, U, out)
         do n = 0, nel-1
             do k = 0, ngll-1
                 do j = 0, ngll-1
@@ -428,16 +434,16 @@ contains
                             deta = 0d0
                             dzeta = 0d0
                             do l = 0, ngll-1
-                                dxi = dxi + U(dom%Idom_(l,j,k,bnum,ee),c)*dom%hprime(l,i)
-                                deta = deta + U(dom%Idom_(i,l,k,bnum,ee),c)*dom%hprime(l,j)
-                                dzeta = dzeta + U(dom%Idom_(i,j,l,bnum,ee),c)*dom%hprime(l,k)
+                                dxi = dxi + U(Idom_(l,j,k,bnum,ee),c)*hprime(l,i)
+                                deta = deta + U(Idom_(i,l,k,bnum,ee),c)*hprime(l,j)
+                                dzeta = dzeta + U(Idom_(i,j,l,bnum,ee),c)*hprime(l,k)
                             end do
-                            g(0,c) = dxi*dom%InvGrad_(0,0,i,j,k,bnum,ee) + deta*dom%InvGrad_(0,1,i,j,k,bnum,ee) &
-                                + dzeta*dom%InvGrad_(0,2,i,j,k,bnum,ee)
-                            g(1,c) = dxi*dom%InvGrad_(1,0,i,j,k,bnum,ee) + deta*dom%InvGrad_(1,1,i,j,k,bnum,ee) &
-                                + dzeta*dom%InvGrad_(1,2,i,j,k,bnum,ee)
-                            g(2,c) = dxi*dom%InvGrad_(2,0,i,j,k,bnum,ee) + deta*dom%InvGrad_(2,1,i,j,k,bnum,ee) &
-                                + dzeta*dom%InvGrad_(2,2,i,j,k,bnum,ee)
+                            g(0,c) = dxi*InvGrad_(0,0,i,j,k,bnum,ee) + deta*InvGrad_(0,1,i,j,k,bnum,ee) &
+                                + dzeta*InvGrad_(0,2,i,j,k,bnum,ee)
+                            g(1,c) = dxi*InvGrad_(1,0,i,j,k,bnum,ee) + deta*InvGrad_(1,1,i,j,k,bnum,ee) &
+                                + dzeta*InvGrad_(1,2,i,j,k,bnum,ee)
+                            g(2,c) = dxi*InvGrad_(2,0,i,j,k,bnum,ee) + deta*InvGrad_(2,1,i,j,k,bnum,ee) &
+                                + dzeta*InvGrad_(2,2,i,j,k,bnum,ee)
                         end do
                         out(0,ip) = g(0,0)
                         out(1,ip) = g(1,1)

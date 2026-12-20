@@ -234,6 +234,13 @@ foreach(src ${SEM3D_SOURCES_F})
 endforeach()
 
 target_sources(sem3d.exe PRIVATE "${SEM3D_SOURCES}" "${SEM_COMMON_SRC_C}")
+# Cray Fortran (CCE 20, Adastra): at -O2 the strain output faults at the first step, on CPU and on GPU;
+# at -O1 the gradient is the same as with gfortran (cause not found: the optimizer or undefined behaviour).
+# On the preprocessed file, the one compiled.
+if (CMAKE_Fortran_COMPILER_ID STREQUAL "Cray")
+  file(RELATIVE_PATH rel ${CMAKE_SOURCE_DIR} ${PRJ}/SRC/strain_output.F90)
+  set_source_files_properties(${CMAKE_BINARY_DIR}/${rel} PROPERTIES COMPILE_OPTIONS "-O1")
+endif ()
 
 # this might be needed since I don't expect cmake to infer CXX from the .ii extension
 #set_property(SOURCE "${output_file}" TARGET_DIRECTORY my_target PROPERTY LANGUAGE CXX)
